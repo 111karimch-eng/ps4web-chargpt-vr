@@ -1,0 +1,46 @@
+name: Chiaki Native Windows Build
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - chiaki-native-engine
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Python dependencies for Chiaki protobuf generation
+        run: pip install protobuf==3.20.3 grpcio-tools==1.48.2
+      - name: Fetch official Chiaki 2.2.0 source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://git.sr.ht/~thestr4ng3r/chiaki third_party/chiaki
+          cd third_party/chiaki
+          git checkout v2.2.0
+          git submodule update --init --recursive
+      - name: Install protoc 3.20.3
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/protocolbuffers/protobuf/releases/download/v3.20.3/protoc-3.20.3-win64.zip -OutFile protoc.zip
+          Expand-Archive protoc.zip -DestinationPath "$env:RUNNER_TEMP\protoc"
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\protoc\bin"
+      - name: Install OpenSSL static
+        run: vcpkg install openssl:x64-windows-static
+      - name: Configure x64 build (baseline CPU, no AVX flags)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DPROTOBUF_PROTOC_EXECUTABLE="$env:RUNNER_TEMP/protoc/bin/protoc.exe"
+      - name: Compile
+        run: cmake --build build --config Release --target ps4web --parallel 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps4web-chiaki-native-win-x64
+          path: |
+            build/Release/ps4web.exe
+            build/Release/web/**
