@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS4 Viewer</title>
+<style>
+  :root { --bg:#14171c; --panel:#1d2128; --line:#2c323c; --text:#e6e9ee; --dim:#8b94a3; --ok:#4cc38a; --bad:#e5636b; --warn:#e3b341; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.4 "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 8px 0 0; }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); }
+  #status { color: var(--dim); min-width: 12ch; }
+  .spacer { flex: 1; }
+  button { background: #2b3340; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  button:hover { background: #343d4d; } button:focus-visible { outline: 2px solid #6aa5ff; outline-offset: 2px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  input { width: 100%; margin-top: 4px; padding: 7px 9px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  button.primary { background: #2f6fed; border-color: #2f6fed; } button.primary:hover { background: #4682f5; }
+  main { position: relative; display: grid; place-items: center; min-height: 0; padding: 12px; }
+  canvas { max-width: 100%; max-height: 100%; background: #000; border-radius: 4px; aspect-ratio: 16/9; }
+  main:fullscreen { background: #000; padding: 0; } main:fullscreen canvas { width: 100vw; height: 100vh; max-width: none; max-height: none; object-fit: contain; border-radius: 0; aspect-ratio: auto; }
+  #stats { position: absolute; right: 24px; top: 24px; background: rgba(20,23,28,.92); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font: 13px/1.6 Consolas, monospace; display: none; white-space: pre; }
+  #msg { position: absolute; color: var(--dim); text-align: center; max-width: 44ch; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PS4 Viewer</h1>
+  <span id="dot"></span><span id="status">Starting…</span>
+  <span class="spacer"></span>
+  <button id="btnSetup">Setup PS4</button>
+  <button id="btnFull" title="Fullscreen (F or double-click)">Fullscreen</button>
+  <button id="btnDisc" disabled>Disconnect</button>
+  <button id="btnConn" class="primary">Connect</button>
+</header>
+<main>
+  <canvas id="cv" width="640" height="360"></canvas>
+  <div id="stats"></div>
+  <div id="msg">Press Connect to start the stream.</div>
+</main>
+<dialog id="dlg">
+  <form method="dialog" id="frm" style="display:grid;gap:10px;min-width:300px">
+    <strong>Link your PS4</strong>
+    <span style="color:var(--dim)">On the PS4: Settings &gt; Remote Play Connection Settings &gt; Add Device. It shows an 8-digit code.</span>
+    <label>PS4 IP address<br><input id="fIp" placeholder="192.168.1.20" autocomplete="off" required></label>
+    <label>8-digit code<br><input id="fPin" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="off" required></label>
+    <label>PSN AccountID (base64)<br><input id="fAcc" autocomplete="off" required></label>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" id="fCancel">Cancel</button><button class="primary" id="fOk">Register</button></div>
+  </form>
+</dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx2d = cv.getContext("2d", { alpha: false, desynchronized: true });
+let ws, vdec, adec, ac, nextAudio = 0, cfgCodec = "", cfgKey = "", sps = null, pps = null, hwPref = "prefer-software", needKey = true, needKeyAt = 0, connected = false, lastRecover = 0, vts = 0, ats = 0, audioFrameUs = 10000;
+const st = { fps: 0, fpsCount: 0, kbps: 0, bytes: 0, dropped: 0, res: "-", lastMsg: "", audio: "-", inFrames: 0, keys: 0, decoded: 0, err: "", maxGap: 0 };
+const frames = []; let lastOut = 0; const tin = new Map(); const ms = { vGap: 0, aGap: 0, lat: 0, latN: 0, latMax: 0, lastV: 0, lastA: 0, vIn: 0, vOut: 0 };
+
+function setStatus(state, text) {
+  $("status").textContent = text;
+  $("dot").style.background = state === "connected" ? "var(--ok)" : state === "error" ? "var(--bad)" : state === "connecting" ? "var(--warn)" : "var(--dim)";
+  $("btnConn").disabled = state === "connecting" || state === "connected";
+  $("btnDisc").disabled = !(state === "connecting" || state === "connected");
+  $("msg").style.display = state === "connected" ? "none" : "block";
+  if (state !== "connected") $("msg").textContent = text;
+  st.lastMsg = text;
+}
+if (!("VideoDecoder" in window) || !("AudioDecoder" in window)) {
+  setStatus("error", "This browser lacks WebCodecs. Use current Chrome or Edge.");
+  $("btnConn").disabled = true;
+}
+
+function resetDecoders() {
+  try { vdec && vdec.state !== "closed" && vdec.close(); } catch (e) {}
+  try { adec && adec.state !== "closed" && adec.close(); } catch (e) {}
+  vdec = adec = null; aAcc = []; aAccN = 0; while (frames.length) frames.shift().close(); lastOut = 0; cfgCodec = ""; cfgKey = ""; sps = pps = null; needKey = true; needKeyAt = Date.now(); vts = ats = 0;
+  st.inFrames = st.keys = st.decoded = 0;
+}
+// Build the "avcC" decoder description from the SPS/PPS the PS4 sends (works on every Chromium browser).
+function makeAvcC(s, p) {
+  const a = new Uint8Array(11 + s.length + p.length); let o = 0;
+  a[o++] = 1; a[o++] = s[1]; a[o++] = s[2]; a[o++] = s[3]; a[o++] = 0xFF; a[o++] = 0xE1;
+  a[o++] = s.length >> 8; a[o++] = s.length & 255; a.set(s, o); o += s.length;
+  a[o++] = 1; a[o++] = p.length >> 8; a[o++] = p.length & 255; a.set(p, o);
+  return a;
+}
+function initVideo(codec, desc) {
+  try { vdec && vdec.state !== "closed" && vdec.close(); } catch (e) {}
+  vdec = new VideoDecoder({
+    output: f => { st.decoded++; ms.vOut++; const t0 = tin.get(f.timestamp); if (t0 !== undefined) { tin.delete(f.timestamp); const l = performance.now() - t0; ms.lat += l; ms.latN++; ms.latMax = Math.max(ms.latMax, l); } frames.push(f); },
+    error: e => {
+      st.lastMsg = "video decoder: " + e.message; st.err = e.message;
+      if (hwPref === "prefer-software" && st.decoded === 0) hwPref = "no-preference"; else if (st.decoded === 0) hwPref = "prefer-software";
+      cfgKey = ""; needKey = true; needKeyAt = Date.now();   // reconfigure on the next SPS/PPS
+    }
+  });
+  vdec.configure({ codec, description: desc, optimizeForLatency: true, hardwareAcceleration: hwPref });
+  cfgCodec = codec; needKey = true; needKeyAt = Date.now();
+}
+function initAudio(ch, rate) {
+  adec = new AudioDecoder({ output: playAudio, error: e => { st.lastMsg = "audio decoder: " + e.message; } });
+  adec.configure({ codec: "opus", sampleRate: rate, numberOfChannels: ch });
+  st.audio = ch + "ch " + rate + "Hz";
+}
+let aAcc = [], aAccN = 0;
+function playAudio(ad) {   // batch ~40 ms of audio per buffer: far fewer nodes than one per 10 ms packet
+  if (!ac) { ad.close(); return; }
+  const n = ad.numberOfFrames, ch = ad.numberOfChannels, rate = ad.sampleRate, planes = [];
+  for (let c = 0; c < ch; c++) { const t = new Float32Array(n); ad.copyTo(t, { planeIndex: c, format: "f32-planar" }); planes.push(t); }
+  ad.close();
+  aAcc.push(planes); aAccN += n;
+  if (aAccN < rate * 0.04) return;
+  const buf = ac.createBuffer(ch, aAccN, rate);
+  for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); let o = 0; for (const p of aAcc) { d.set(p[c], o); o += p[c].length; } }
+  aAcc = []; aAccN = 0;
+  const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
+  const now = ac.currentTime;
+  if (nextAudio < now + 0.005 || nextAudio > now + 0.3) nextAudio = now + 0.06;   // re-sync on underrun/drift
+  src.start(nextAudio); nextAudio += buf.duration;
+}
+
+function splitNals(u8) {  // Annex-B access unit -> array of NAL units (without start codes)
+  const out = []; let start = -1;
+  for (let i = 0; i + 2 < u8.length; i++) {
+    if (u8[i] === 0 && u8[i + 1] === 0 && u8[i + 2] === 1) {
+      if (start >= 0) { let e = i; while (e > start && u8[e - 1] === 0) e--; out.push(u8.subarray(start, e)); }
+      start = i + 3; i += 2;
+    }
+  }
+  if (start >= 0) out.push(u8.subarray(start));
+  return out;
+}
+const hex2 = n => n.toString(16).padStart(2, "0");
+function onVideo(u8) {
+  { const t = performance.now(); if (ms.lastV) ms.vGap = Math.max(ms.vGap, t - ms.lastV); ms.lastV = t; ms.vIn++; }
+  st.bytes += u8.length; st.inFrames++;
+  const slices = []; let key = false;
+  for (const n of splitNals(u8)) {
+    const t = n[0] & 31;
+    if (t === 7) sps = n.slice(); else if (t === 8) pps = n.slice();   // remembered even if they arrive alone
+    else if (t === 5) { key = true; slices.push(n); } else if (t === 1) slices.push(n);
+  }
+  if (key) st.keys++;
+  if (!sps || !pps) return;
+  const k = hex2(sps.length) + Array.from(sps).join(",") + "|" + Array.from(pps).join(",");
+  if (!vdec || vdec.state === "closed" || k !== cfgKey) {
+    cfgKey = k; initVideo("avc1." + hex2(sps[1]) + hex2(sps[2]) + hex2(sps[3]), makeAvcC(sps, pps));
+  }
+  if (!slices.length) return;
+  if (needKey) { if (!key) return; needKey = false; }
+  if (vdec.decodeQueueSize > 30) { needKey = true; needKeyAt = Date.now(); st.dropped++; return; }  // decoder far behind
+  let size = 0; for (const n of slices) size += 4 + n.length;
+  const buf = new Uint8Array(size); let o = 0;
+  for (const n of slices) { buf[o++] = n.length >>> 24; buf[o++] = (n.length >>> 16) & 255; buf[o++] = (n.length >>> 8) & 255; buf[o++] = n.length & 255; buf.set(n, o); o += n.length; }
+  try { tin.set(vts, performance.now()); if (tin.size > 200) tin.clear(); vdec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: vts, data: buf })); }
+  catch (e) { st.lastMsg = "decode: " + e.message; needKey = true; needKeyAt = Date.now(); }
+  vts += 33333;
+}
+function onAudio(u8) {
+  { const t = performance.now(); if (ms.lastA) ms.aGap = Math.max(ms.aGap, t - ms.lastA); ms.lastA = t; }
+  if (!adec || adec.state === "closed") return;
+  adec.decode(new EncodedAudioChunk({ type: "key", timestamp: ats, data: u8 })); ats += audioFrameUs;
+}
+
+function draw() {
+  while (frames.length > 3) { frames.shift().close(); st.dropped++; }   // fell behind: skip to the newest frames to keep latency low
+  if (frames.length) {
+    const f = frames.shift();
+    if (cv.width !== f.displayWidth || cv.height !== f.displayHeight) { cv.width = f.displayWidth; cv.height = f.displayHeight; st.res = f.displayWidth + "x" + f.displayHeight; }
+    ctx2d.drawImage(f, 0, 0); f.close();
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+setInterval(() => {
+  if ($("stats").style.display === "block") {
+    $("stats").textContent = "Video in/out per s : " + ms.vIn + " / " + ms.vOut + "\nVideo arrival gap max: " + Math.round(ms.vGap) + " ms\nAudio arrival gap max: " + Math.round(ms.aGap) + " ms\nDecode latency avg/max: " + (ms.latN ? Math.round(ms.lat / ms.latN) : 0) + " / " + Math.round(ms.latMax) + " ms\nDecoder: " + (vdec ? vdec.state : "-") + " / " + hwPref + "  queue " + (vdec ? vdec.decodeQueueSize : 0) + "\nShow queue: " + frames.length + "   Dropped: " + st.dropped + "\nError: " + (st.err || "-");
+  }
+  ms.vGap = ms.aGap = ms.lat = ms.latN = ms.latMax = ms.vIn = ms.vOut = 0;
+  // Video stuck waiting for a keyframe the PS4 will not resend: restart the stream (a new session always starts with one).
+  if (connected && needKey && Date.now() - needKeyAt > 5000 && Date.now() - lastRecover > 10000 && ws && ws.readyState === 1) {
+    lastRecover = Date.now(); sendConnect();
+  }
+}, 1000);
+
+function openSocket() {
+  ws = new WebSocket("ws://" + location.host + "/ws"); ws.binaryType = "arraybuffer";
+  ws.onopen = () => { setStatus("idle", "Ready"); clearInterval(window.__ka); window.__ka = setInterval(() => { if (ws.readyState === 1) ws.send("{\"cmd\":\"ping\"}"); }, 10000); };
+  ws.onclose = () => { setStatus("error", "Server connection lost. Retrying…"); setTimeout(openSocket, 1500); };
+  ws.onmessage = ev => {
+    if (typeof ev.data === "string") { const m = JSON.parse(ev.data); if (m.t === "state") { connected = m.state === "connected"; if (m.state === "connecting") { resetDecoders(); } setStatus(m.state, m.msg); if (connected) needKeyAt = Date.now(); } return; }
+    const u8 = new Uint8Array(ev.data), body = u8.subarray(1);
+    if (u8[0] === 1) onVideo(body);
+    else if (u8[0] === 2) { const ch = u8[1], rate = (u8[2] << 16) | (u8[3] << 8) | u8[4], fs = (u8[5] << 8) | u8[6]; audioFrameUs = Math.round(fs * 1e6 / rate); if (adec) try { adec.close(); } catch (e) {} initAudio(ch, rate); }
+    else if (u8[0] === 3) onAudio(body);
+  };
+}
+function sendConnect() { ws.send(JSON.stringify({ cmd: "connect" })); }
+$("btnConn").onclick = () => {
+  if (!ac) ac = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });  // needs this click to start
+  ac.resume(); nextAudio = 0; st.dropped = 0;
+  sendConnect(); setStatus("connecting", "Connecting to PS4…");
+};
+$("btnDisc").onclick = () => ws.send(JSON.stringify({ cmd: "disconnect" }));
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.querySelector("main").requestFullscreen().catch(e => { st.lastMsg = "fullscreen: " + e.message; });
+}
+$("btnFull").onclick = toggleFull;
+cv.ondblclick = toggleFull;
+document.addEventListener("keydown", e => { if ((e.key === "d" || e.key === "D") && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) { const x = $("stats"); x.style.display = x.style.display === "block" ? "none" : "block"; } if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName) && !$("dlg").open) toggleFull(); });
+$("btnSetup").onclick = () => $("dlg").showModal();
+$("fCancel").onclick = () => $("dlg").close();
+$("frm").onsubmit = e => {
+  e.preventDefault();
+  ws.send(JSON.stringify({ cmd: "register", host: $("fIp").value.trim(), pin: $("fPin").value.trim(), account: $("fAcc").value.trim() }));
+  $("fPin").value = ""; $("dlg").close(); setStatus("connecting", "Registering with PS4…");
+};
+openSocket();
+</script>
+</body>
+</html>
