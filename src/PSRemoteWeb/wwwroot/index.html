@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PS Remote Web</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">P</span><div><b>PS REMOTE WEB</b><small>LOCAL STREAMING CLIENT</small></div></div>
+      <span class="local"><i></i> LOCAL ONLY</span>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow">PLAYSTATION REMOTE PLAY</div>
+      <h1>Your console<br><span>on your screen.</span></h1>
+      <p>Local browser interface · Compatibility-first design</p>
+    </section>
+
+    <section class="notice">
+      <div class="notice-icon">!</div>
+      <div><b>Streaming engine not connected yet</b><p>This build contains the local web application and Windows launcher. Chiaki 2.2.0 registration and live audio/video bridging are still under development. No fake connection or FPS is shown.</p></div>
+    </section>
+
+    <div class="grid">
+      <section class="panel connection">
+        <div class="panel-head"><div><span class="eyebrow">01 / CONSOLE</span><h2>Connection</h2></div><span class="state" id="state">ENGINE OFFLINE</span></div>
+        <form id="connect-form">
+          <label>PS4 IP ADDRESS<input id="host" autocomplete="off" placeholder="192.168.1.100" required></label>
+          <label>PSN ACCOUNT ID <span class="hint">Base64</span><input id="account" autocomplete="off" spellcheck="false" placeholder="Paste Base64 Account ID" required></label>
+          <label>REMOTE PLAY PIN<input id="pin" inputmode="numeric" maxlength="8" placeholder="8-digit PIN" required></label>
+          <button type="submit" class="primary">VALIDATE DETAILS <span>↗</span></button>
+        </form>
+        <p class="footnote">Credentials are not saved or sent to any external server.</p>
+        <div id="form-message" class="message" role="status"></div>
+      </section>
+
+      <section class="panel stream-panel">
+        <div class="panel-head"><div><span class="eyebrow">02 / DISPLAY</span><h2>Stream</h2></div><span class="state muted">NO SIGNAL</span></div>
+        <div class="screen">
+          <div class="screen-content"><div class="play-icon">▶</div><b>WAITING FOR PS4</b><small>Video will appear here after native engine integration</small></div>
+        </div>
+        <div class="stats">
+          <div><small>FPS</small><b>—</b></div><div><small>LATENCY</small><b>—</b></div><div><small>DROPPED</small><b>—</b></div><div><small>BITRATE</small><b>—</b></div>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel settings">
+      <div class="panel-head"><div><span class="eyebrow">03 / PERFORMANCE</span><h2>Compatibility profile</h2></div><span class="tag">TARGET 30 FPS</span></div>
+      <div class="settings-row"><div><b>Resolution</b><small>Start low to reduce CPU load</small></div><strong>640 × 360</strong></div>
+      <div class="settings-row"><div><b>Video</b><small>H.264 · software decode fallback</small></div><strong>H.264</strong></div>
+      <div class="settings-row"><div><b>CPU compatibility</b><small>Intel Core i5-650 · no AVX required by this shell</small></div><strong>Legacy x64</strong></div>
+    </section>
+    <footer>PS REMOTE WEB <span>Built for local use · No cloud relay</span></footer>
+  </main>
+</body>
+</html>
