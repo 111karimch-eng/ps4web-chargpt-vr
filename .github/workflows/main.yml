@@ -1,1 +1,33 @@
 
+name: PS Remote Web Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish Windows x64
+        run: dotnet publish src/PSRemoteWeb/PSRemoteWeb.csproj -c Release -r win-x64 --self-contained true -p:PublishTrimmed=false -o publish/win-x64
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS-Remote-Web-win-x64
+          path: publish/win-x64/**
+
